@@ -60,24 +60,6 @@ public struct VanillaDecodingStrategy: DecodingStrategy {
             stopSequences: stopSequences
         )
     }
-
-    // MARK: - UTF-8 Safety
-
-    /// Returns the end index of the longest prefix of `text` that contains
-    /// only complete UTF-8 characters (no trailing U+FFFD replacement chars
-    /// that indicate the tokenizer produced an incomplete byte sequence).
-    fileprivate static func safeUTF8Prefix(of text: String) -> String.Index {
-        var end = text.endIndex
-        while end > text.startIndex {
-            let prev = text.index(before: end)
-            if text[prev] == "\u{FFFD}" {
-                end = prev
-            } else {
-                break
-            }
-        }
-        return end
-    }
 }
 
 // MARK: - VanillaDecodedSequence
@@ -135,9 +117,8 @@ extension VanillaDecodingStrategy.VanillaDecodedSequence {
 
         // Decoding state
         private var generatedTokenCount: Int = 0
-        private var newlyGeneratedTokens: [Int] = []
+        private var detokenizer = IncrementalDetokenizer()
         private var recentTokens: [Int32] = []
-        private var pendingText: String = ""
         private var inferenceSpan: ProfileSpan?
         private var stopped: Bool = false
         private var flushed: Bool = false
@@ -184,29 +165,9 @@ extension VanillaDecodingStrategy.VanillaDecodedSequence {
 
                 let decodingSpan = InstrumentsProfiler.beginDecode(step: step)
 
-                newlyGeneratedTokens.append(Int(output.tokenId))
                 generatedTokenCount += 1
 
-                let fullDecode = tokenizer.decode(tokens: newlyGeneratedTokens)
-
-                let safeEnd = VanillaDecodingStrategy.safeUTF8Prefix(of: fullDecode)
-                let emittable = String(fullDecode[fullDecode.startIndex..<safeEnd])
-
-                let newText: String
-                if emittable.count > pendingText.count, emittable.hasPrefix(pendingText) {
-                    newText = String(emittable.dropFirst(pendingText.count))
-                    pendingText = emittable
-                } else if emittable != pendingText {
-                    newText = emittable
-                    pendingText = emittable
-                } else {
-                    newText = ""
-                }
-
-                if newText.hasSuffix("\n") {
-                    newlyGeneratedTokens = []
-                    pendingText = ""
-                }
+                let newText = detokenizer.append(Int(output.tokenId), tokenizer: tokenizer).text
 
                 recentTokens.append(output.tokenId)
                 if recentTokens.count > stopSequences.maxLength {
@@ -271,17 +232,8 @@ extension VanillaDecodingStrategy.VanillaDecodedSequence {
             }
             flushed = true
 
-            let finalDecode = tokenizer.decode(tokens: newlyGeneratedTokens)
-            let trailing: GenerationResult?
-            if finalDecode.count > pendingText.count, finalDecode.hasPrefix(pendingText) {
-                let remaining = String(finalDecode.dropFirst(pendingText.count))
-                trailing =
-                    remaining.isEmpty
-                    ? nil
-                    : GenerationResult(text: remaining, tokenId: 0, rawLogits: nil)
-            } else {
-                trailing = nil
-            }
+            let remaining = detokenizer.flush(tokenizer: tokenizer)
+            let trailing = remaining.isEmpty ? nil : GenerationResult(text: remaining, tokenId: 0, rawLogits: nil)
 
             await PerformanceMetrics.shared.recordGeneratedTokens(generatedTokenCount)
             return trailing

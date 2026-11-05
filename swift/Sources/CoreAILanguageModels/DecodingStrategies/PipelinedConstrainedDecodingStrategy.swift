@@ -151,8 +151,7 @@ extension PipelinedConstrainedSequence {
         private let maxTokens: Int
 
         private var innerIterator: AsyncThrowingStream<Int32, Error>.AsyncIterator?
-        private var generatedTokens: [Int32] = []
-        private var previousDecodedText: String = ""
+        private var detokenizer = IncrementalDetokenizer()
         private var recentTokens: [Int32] = []
         private var finished: Bool = false
 
@@ -219,23 +218,18 @@ extension PipelinedConstrainedSequence {
                     }
 
                     // Decode text incrementally
-                    generatedTokens.append(tokenId)
-                    let fullDecode = tokenizer.decode(tokens: generatedTokens.map { Int($0) })
-                    let common = fullDecode.commonPrefix(with: previousDecodedText)
-                    let delta = String(fullDecode.dropFirst(common.count))
+                    let (delta, isComplete) = detokenizer.append(Int(tokenId), tokenizer: tokenizer)
 
-                    if delta.unicodeScalars.contains(where: { $0 == "\u{FFFD}" }) {
+                    if !isComplete {
                         consecutiveDecodeFailures += 1
                         if consecutiveDecodeFailures >= maxConsecutiveDecodeFailures {
                             throw InferenceRuntimeError.invalidState(
                                 "Decoding produced \(maxConsecutiveDecodeFailures) consecutive "
                                     + "incomplete codepoints — generation stream is likely corrupted")
                         }
-                        continue
+                    } else {
+                        consecutiveDecodeFailures = 0
                     }
-                    consecutiveDecodeFailures = 0
-
-                    previousDecodedText = fullDecode
 
                     if !delta.isEmpty {
                         return GenerationResult(text: delta, tokenId: tokenId, rawLogits: nil)

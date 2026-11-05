@@ -170,23 +170,14 @@ public struct ConstrainedDecodingStrategy: DecodingStrategy {
     }
 
     fileprivate static func computeTextDelta(
-        generatedTokens: [Int32],
-        previousDecodedText: inout String,
+        token: Int32,
+        detokenizer: inout IncrementalDetokenizer,
         tokenizer: any Tokenizer,
         tokenStep: Int
     ) -> String {
         let decodeSpan = InstrumentsProfiler.beginDecode(step: tokenStep)
-        let fullDecodedText = tokenizer.decode(tokens: generatedTokens.map { Int($0) })
+        let delta = detokenizer.append(Int(token), tokenizer: tokenizer).text
         decodeSpan.end()
-
-        let common = fullDecodedText.commonPrefix(with: previousDecodedText)
-        let delta = String(fullDecodedText.dropFirst(common.count))
-
-        if delta.unicodeScalars.contains(where: { $0 == "\u{FFFD}" }) {
-            return ""
-        }
-
-        previousDecodedText = fullDecodedText
         return delta
     }
 
@@ -278,7 +269,7 @@ extension ConstrainedDecodingStrategy.ConstrainedDecodedSequence {
         private var inputTokens: [Int32]
         private let maxTokens: Int
         private var generatedTokens: [Int32] = []
-        private var previousDecodedText: String = ""
+        private var detokenizer = IncrementalDetokenizer()
         private var tokenStep: Int = 0
         private var finished: Bool = false
 
@@ -355,8 +346,8 @@ extension ConstrainedDecodingStrategy.ConstrainedDecodedSequence {
                 }
 
                 let delta = ConstrainedDecodingStrategy.computeTextDelta(
-                    generatedTokens: generatedTokens,
-                    previousDecodedText: &previousDecodedText,
+                    token: bestToken,
+                    detokenizer: &detokenizer,
                     tokenizer: tokenizer,
                     tokenStep: tokenStep
                 )
