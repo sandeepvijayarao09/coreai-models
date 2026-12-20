@@ -223,6 +223,33 @@ public struct ToolCallParser: Sendable {
         return result
     }
 
+    /// Whether `text` is a JSON number literal: an optional minus, an integer part without leading
+    /// zeros, then an optional fraction and exponent.
+    private static func isJSONNumber(_ text: String) -> Bool {
+        var bytes = text.utf8[...]
+        func digits() -> Int {
+            let count = bytes.prefix(while: { (0x30...0x39).contains($0) }).count
+            bytes = bytes.dropFirst(count)
+            return count
+        }
+        if bytes.first == UInt8(ascii: "-") { bytes = bytes.dropFirst() }
+        if bytes.first == UInt8(ascii: "0") {
+            bytes = bytes.dropFirst()
+        } else if digits() == 0 {
+            return false
+        }
+        if bytes.first == UInt8(ascii: ".") {
+            bytes = bytes.dropFirst()
+            guard digits() > 0 else { return false }
+        }
+        if bytes.first == UInt8(ascii: "e") || bytes.first == UInt8(ascii: "E") {
+            bytes = bytes.dropFirst()
+            if bytes.first == UInt8(ascii: "+") || bytes.first == UInt8(ascii: "-") { bytes = bytes.dropFirst() }
+            guard digits() > 0 else { return false }
+        }
+        return bytes.isEmpty
+    }
+
     // MARK: - XML Function Format (Qwen3-Coder)
 
     /// Parse `<function=NAME><parameter=K>V</parameter>…</function>` blocks (Qwen3-Coder).
@@ -317,6 +344,9 @@ public struct ToolCallParser: Sendable {
         }
         if trimmed == "true" { return true }
         if trimmed == "false" { return false }
+        // Only a JSON number literal is a number: `02134`, `+5`, `.5` and `5.` are text a tool
+        // should receive as written (a ZIP code, a signed offset), not a number Swift can parse.
+        guard isJSONNumber(trimmed) else { return text }
         if let int = Int(trimmed) { return int }
         if trimmed.contains("."), let double = finiteDouble(trimmed) { return double }
         return text
