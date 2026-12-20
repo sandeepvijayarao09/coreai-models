@@ -89,6 +89,55 @@ struct StreamingTextDecoderTests {
         #expect(deltas.last == "c")
     }
 
+    @Test("A run of generated U+FFFD streams before the reply ends")
+    func streamsRunOfReplacementCharacters() {
+        var decoder = StreamingTextDecoder(tokenizer: tokenizer)
+        let text = "a" + String(repeating: "\u{FFFD}", count: 6)
+        let deltas = tokenizer.encode(text: text).compactMap { decoder.append(Int32($0)) }
+        // Only the last character's bytes may still be part of an incomplete sequence.
+        #expect(deltas.joined() == "a" + String(repeating: "\u{FFFD}", count: 5))
+        #expect(deltas.joined() + decoder.flush() == text)
+    }
+
+    @Test("A run of invalid bytes streams before the reply ends")
+    func streamsRunOfInvalidBytes() {
+        var decoder = StreamingTextDecoder(tokenizer: tokenizer)
+        let tokens = Array("a".utf8) + [UInt8](repeating: 0x80, count: 8)
+        let deltas = tokens.compactMap { decoder.append(Int32($0)) }
+        let full = tokenizer.decode(tokens: tokens.map(Int.init))
+        #expect(deltas.joined() == tokenizer.decode(tokens: tokens.dropLast(3).map(Int.init)))
+        #expect(deltas.joined() + decoder.flush() == full)
+    }
+
+    @Test("Text after a run of invalid bytes keeps streaming", arguments: [4, 5, 9])
+    func streamsAfterRunOfInvalidBytes(count: Int) {
+        var decoder = StreamingTextDecoder(tokenizer: tokenizer)
+        let tokens = Array("a ".utf8) + [UInt8](repeating: 0xFF, count: count) + Array(" b \u{1F600} c".utf8)
+        let deltas = tokens.compactMap { decoder.append(Int32($0)) }
+        #expect(deltas.joined() == tokenizer.decode(tokens: tokens.map(Int.init)))
+        #expect(decoder.flush() == "")
+    }
+
+    @Test("Deltas concatenate to the decoded text for mixed valid, U+FFFD and invalid bytes")
+    func mixedBytes() {
+        let pieces: [[UInt8]] = [
+            Array("a".utf8), Array(" ".utf8), Array("\u{00E9}".utf8), Array("\u{1F600}".utf8),
+            Array("\u{FFFD}".utf8), [0x80], [0xFF], [0xF0, 0x9F], [0xE2],
+        ]
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        for _ in 0..<300 {
+            var tokens: [UInt8] = []
+            for _ in 0..<24 {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                tokens += pieces[Int(state >> 33) % pieces.count]
+            }
+            var decoder = StreamingTextDecoder(tokenizer: tokenizer)
+            let streamed = tokens.compactMap { decoder.append(Int32($0)) }.joined() + decoder.flush()
+            let expected = tokenizer.decode(tokens: tokens.map(Int.init))
+            #expect(streamed.unicodeScalars.elementsEqual(expected.unicodeScalars), "\(tokens)")
+        }
+    }
+
     @Test("The \\n of a \\r\\n split across two tokens is streamed")
     func keepsNewlineAfterCarriageReturn() {
         var decoder = StreamingTextDecoder(tokenizer: tokenizer)
