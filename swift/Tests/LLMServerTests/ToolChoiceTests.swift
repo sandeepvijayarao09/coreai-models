@@ -6,6 +6,7 @@
 import CoreAILMCommon
 import CoreAILanguageModels
 import Foundation
+import Synchronization
 import TestUtilities
 import Testing
 import Tokenizers
@@ -133,7 +134,8 @@ struct ToolChoiceTests {
         func reply(_ text: String, finish: String, mode: ToolCallMode) -> ChatReply {
             chatReply(
                 text: text, finishReason: finish, raw: false, toolCallMode: mode, thinkingFormat: thinking,
-                promptOpensReasoning: false, toolCallParser: state.makeToolCallParser(in: mode, tools: nil))
+                promptOpensReasoning: false,
+                toolCallParser: state.makeToolCallParser(in: mode, tools: nil, requestID: "test"))
         }
         let forced = ToolCallMode.forced(schema: "{}")
         let complete = reply(#"[{"name":"get_weather","arguments":{"city":"Paris"}}]"#, finish: "stop", mode: forced)
@@ -155,7 +157,8 @@ struct ToolChoiceTests {
         func reply(_ text: String, mode: ToolCallMode, raw: Bool = false) -> ChatReply {
             chatReply(
                 text: text, finishReason: "stop", raw: raw, toolCallMode: mode, thinkingFormat: thinking,
-                promptOpensReasoning: false, toolCallParser: state.makeToolCallParser(in: mode, tools: nil))
+                promptOpensReasoning: false,
+                toolCallParser: state.makeToolCallParser(in: mode, tools: nil, requestID: "test"))
         }
         let disabled = reply(block, mode: .disabled)
         #expect(disabled.toolCalls == nil)
@@ -275,7 +278,8 @@ struct ToolChoiceTests {
         let mode = ToolCallMode.auto(parallel: true)
         let reply = chatReply(
             text: text, finishReason: "stop", raw: false, toolCallMode: mode, thinkingFormat: thinking,
-            promptOpensReasoning: false, toolCallParser: state.makeToolCallParser(in: mode, tools: req.tools))
+            promptOpensReasoning: false,
+            toolCallParser: state.makeToolCallParser(in: mode, tools: req.tools, requestID: "test"))
         #expect(reply.toolCalls?.map(\.function.arguments) == expected)
 
         let pieces = stride(from: 0, to: text.count, by: 5).map { start in
@@ -283,5 +287,18 @@ struct ToolChoiceTests {
         }
         let (deltas, _) = try await streamDeltas(pieces, mode: mode, request: req, state: state)
         #expect(deltas.flatMap { $0.toolCalls ?? [] }.compactMap(\.function?.arguments) == expected)
+    }
+
+    @Test("--log-tool-call-text logs each block's text as written and the arguments read from it")
+    func toolCallBlockLog() throws {
+        let blocks = Mutex<[ToolCallParser.Block]>([])
+        var parser = ToolCallParser(
+            format: .xmlFunction, onBlock: { block in blocks.withLock { $0.append(block) } })
+        _ = parser.consume("<tool_call>\n<function=Write>\n<parameter=path>\n/a\n</function>\n</tool_call>")
+        let block = try #require(blocks.withLock { $0.first })
+        #expect(
+            toolCallBlockLogLine(block, requestID: "r1")
+                == #"[r1] tool call block: {"calls":[{"arguments":"{\"path\":\"\\/a\"}","name":"Write"}],"#
+                + #""closed":true,"text":"\n<function=Write>\n<parameter=path>\n/a\n</function>\n"}"#)
     }
 }

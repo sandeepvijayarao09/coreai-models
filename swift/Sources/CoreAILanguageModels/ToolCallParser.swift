@@ -8,9 +8,19 @@ import Tokenizers
 
 /// Streaming parser that detects tool call blocks in the model's token stream.
 public struct ToolCallParser: Sendable {
-    public enum Event {
+    public enum Event: Sendable {
         case text(String)
         case toolCall(id: String, name: String, argsJSON: String)
+    }
+
+    /// A tool call block as the model wrote it, and the calls read from it.
+    public struct Block: Sendable {
+        /// The text between the markers, as written.
+        public let text: String
+        /// Whether the close marker ended the block; false when the stream ended inside it, unread.
+        public let isClosed: Bool
+        /// The `.toolCall` events read from the block; empty when it held none the format reads.
+        public let calls: [Event]
     }
 
     public enum Format: Sendable, Equatable {
@@ -25,6 +35,8 @@ public struct ToolCallParser: Sendable {
     private let format: Format
     /// The offered tools' parameter types, which decide how an XML or ATEM argument value is read.
     private let argumentTypes: ToolArgumentTypes
+    /// Called with each block the parser reads or, at the end of the stream, leaves unread.
+    private let onBlock: (@Sendable (Block) -> Void)?
     private var buffer: String = ""
     private var isInsideToolCall: Bool = false
 
@@ -32,12 +44,14 @@ public struct ToolCallParser: Sendable {
         openMarker: String = "<tool_call>",
         closeMarker: String = "</tool_call>",
         format: Format = .json,
-        argumentTypes: ToolArgumentTypes = ToolArgumentTypes()
+        argumentTypes: ToolArgumentTypes = ToolArgumentTypes(),
+        onBlock: (@Sendable (Block) -> Void)? = nil
     ) {
         self.openMarker = openMarker
         self.closeMarker = closeMarker
         self.format = format
         self.argumentTypes = argumentTypes
+        self.onBlock = onBlock
     }
 
     public mutating func consume(_ delta: String) -> [Event] {
@@ -81,6 +95,8 @@ public struct ToolCallParser: Sendable {
             guard isFinal else { return }
             if closeMarker == "\n" {
                 events.append(contentsOf: parseToolCalls(from: buffer))
+            } else {
+                onBlock?(Block(text: buffer, isClosed: false, calls: []))
             }
             buffer = ""
         } else {
@@ -94,6 +110,12 @@ public struct ToolCallParser: Sendable {
     }
 
     private func parseToolCalls(from content: String) -> [Event] {
+        let calls = readToolCalls(from: content)
+        onBlock?(Block(text: content, isClosed: true, calls: calls))
+        return calls
+    }
+
+    private func readToolCalls(from content: String) -> [Event] {
         switch format {
         case .json:
             // Qwen3-Coder shares Qwen3's `<tool_call>` markers, so it detects as `.json`.
